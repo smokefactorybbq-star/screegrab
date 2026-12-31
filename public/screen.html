@@ -91,23 +91,6 @@
       100%{box-shadow:0 0 0 rgba(0,255,0,.0)} 
     }
 
-    /* ADS */
-    .ads{
-      display:none;
-      width:100%;
-      height:calc(100vh - 140px);
-      align-items:center;
-      justify-content:center;
-    }
-
-    .ads img{
-      max-width:100%;
-      max-height:100%;
-      object-fit:contain;
-      border-radius:24px;
-      box-shadow:0 0 40px rgba(0,0,0,.4);
-    }
-
     /* TICKER */
     .ticker{
       position: fixed;
@@ -158,16 +141,13 @@
       </div>
     </header>
 
-    <!-- ADS -->
-    <div class="ads" id="ads">
-      <img id="adsImg" src="ads1.jpg" alt="Ads">
-    </div>
-
     <!-- ORDERS -->
     <div class="grid" id="list"></div>
 
     <audio id="alarm" src="ALARM.mp3" preload="auto"></audio>
   </div>
+
+<div id="idle-video"></div>
 
   <!-- TICKER -->
   <div class="ticker">
@@ -186,12 +166,100 @@ const API_URL = "/api/orders";
 const POLL_MS = 4000;
 const TICK_MS = 250;
 
-const adsEl = document.getElementById("ads");
 const listEl = document.getElementById("list");
 const elUpdated = document.getElementById("updated");
 const elStatus = document.getElementById("status");
 
-let latestData = { orders: [], updated_at: 0 };
+let latestData = null;
+let nextPoll = 0;
+let lastHandledPoll = 0;
+
+(function () {
+  "use strict";
+  const host = document.getElementById("idle-video");
+  const id = "Q2Bo1QH3aF8";
+  let frame, player, button, sdk, timer;
+  let seconds = 0;
+
+  function attach() {
+    if (!frame || player || !window.YT || !window.YT.Player) return;
+    const current = frame;
+    function start() {
+      if (current !== frame) return;
+      player.unMute();
+      if (player.getVolume() === 0) player.setVolume(80);
+      player.playVideo();
+      clearTimeout(timer);
+      timer = setTimeout(check, 3500);
+    }
+    function check() {
+      if (current !== frame) return;
+      const state = player.getPlayerState();
+      button.hidden = (state === 1 || state === 3) && !player.isMuted() && player.getVolume() > 0;
+    }
+    player = new window.YT.Player(frame, { events: {
+      onReady: start,
+      onAutoplayBlocked: function () {
+        if (current === frame) button.hidden = false;
+      },
+      onStateChange: function (event) {
+        if (current !== frame) return;
+        if (event.data === 0) {
+          seconds = 0;
+          player.seekTo(0, true);
+          start();
+        } else if (event.data === 1) check();
+      },
+      onError: function () {
+        if (current !== frame) return;
+        clearTimeout(timer);
+        button.hidden = true;
+      }
+    }});
+    button.onclick = start;
+  }
+
+  window.onYouTubeIframeAPIReady = attach;
+  window.setIdleVideo = function (show) {
+    if (show === !!frame) return;
+    if (!show) {
+      clearTimeout(timer);
+      frame = null;
+      if (player) {
+        try {
+          const time = player.getCurrentTime();
+          if (time > 0) seconds = Math.floor(time);
+        } catch (_) {}
+        try { player.destroy(); } catch (_) {}
+        player = null;
+      }
+      host.textContent = "";
+      return;
+    }
+    frame = document.createElement("iframe");
+    frame.title = "YouTube";
+    frame.style.cssText = "position:fixed;inset:0;width:100%;height:100%;border:0;background:black;z-index:10000";
+    frame.allow = "autoplay; encrypted-media";
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
+    frame.src = "https://www.youtube.com/embed/" + id +
+      "?autoplay=1&mute=0&playsinline=1&fs=0&loop=1&playlist=" + id +
+      "&enablejsapi=1&origin=" + encodeURIComponent(location.origin) + "&start=" + seconds;
+    button = document.createElement("button");
+    button.type = "button";
+    button.hidden = true;
+    button.textContent = "▶ Включить звук / Play with sound";
+    button.style.cssText = "position:fixed;top:12%;left:50%;transform:translateX(-50%);z-index:10001;background:#fff;color:#111;padding:14px 22px;font:bold 20px sans-serif;border:0;border-radius:12px;cursor:pointer";
+    host.appendChild(frame);
+    host.appendChild(button);
+    if (window.YT && window.YT.Player) attach();
+    else if (!sdk) {
+      sdk = document.createElement("script");
+      sdk.src = "https://www.youtube.com/iframe_api";
+      sdk.onerror = function () { sdk.remove(); sdk = null; };
+      document.head.appendChild(sdk);
+    }
+  };
+})();
 
 function fmt(sec){
   sec = Math.max(0, Math.floor(sec));
@@ -201,18 +269,18 @@ function fmt(sec){
 }
 
 function render(){
+  if (!latestData) return;
   const now = Date.now();
-  const orders = latestData.orders || [];
+  const orders = latestData.orders;
 
   elUpdated.textContent = "Updated: " + new Date(latestData.updated_at || now).toLocaleString();
 
   if(!orders.length){
-    adsEl.style.display="flex";
+    listEl.textContent="";
     listEl.style.display="none";
     return;
   }
 
-  adsEl.style.display="none";
   listEl.style.display="grid";
 
   listEl.innerHTML = orders.map(o=>{
@@ -238,13 +306,22 @@ function render(){
 }
 
 async function poll(){
+  const pollId = ++nextPoll;
   try{
-    elStatus.textContent="Loading…";
-    const r=await fetch(API_URL,{cache:"no-store"});
-    latestData=await r.json();
+    const response = await fetch(API_URL, {cache:"no-store"});
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const data = await response.json();
+    if (!data || !Array.isArray(data.orders)) throw new Error("Invalid orders response");
+    if (pollId < lastHandledPoll) return;
+    lastHandledPoll = pollId;
+    latestData = data;
+    setIdleVideo(data.orders.length === 0);
     elStatus.textContent="Online";
     render();
   }catch(e){
+    if (pollId < lastHandledPoll) return;
+    lastHandledPoll = pollId;
+    setIdleVideo(false);
     elStatus.textContent="Offline";
   }
 }

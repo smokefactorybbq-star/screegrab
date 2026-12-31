@@ -147,12 +147,6 @@
     <audio id="alarm" src="ALARM.mp3" preload="auto"></audio>
   </div>
 
-<template id="idle-video-template">
-  <iframe title="YouTube"
-    style="position:fixed;top:0;left:0;width:100%;height:100%;border:0;background:#000;z-index:10000"
-    allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"
-    src="https://www.youtube.com/embed/cGxt4JqzrNw?autoplay=1&amp;mute=1&amp;loop=1&amp;playlist=cGxt4JqzrNw&amp;playsinline=1&amp;fs=0"></iframe>
-</template>
 <div id="idle-video"></div>
 
   <!-- TICKER -->
@@ -180,15 +174,92 @@ let latestData = null;
 let nextPoll = 0;
 let lastHandledPoll = 0;
 
-function setIdleVideo(visible){
-  var host = document.getElementById("idle-video");
-  if (visible && !host.firstChild){
-    var template = document.getElementById("idle-video-template");
-    host.appendChild(document.importNode(template.content.firstElementChild, true));
-  } else if (!visible && host.firstChild){
-    host.textContent = "";
+(function () {
+  "use strict";
+  const host = document.getElementById("idle-video");
+  const id = "Q2Bo1QH3aF8";
+  let frame, player, button, sdk, timer;
+  let seconds = 0;
+
+  function attach() {
+    if (!frame || player || !window.YT || !window.YT.Player) return;
+    const current = frame;
+    function start() {
+      if (current !== frame) return;
+      player.unMute();
+      if (player.getVolume() === 0) player.setVolume(80);
+      player.playVideo();
+      clearTimeout(timer);
+      timer = setTimeout(check, 3500);
+    }
+    function check() {
+      if (current !== frame) return;
+      const state = player.getPlayerState();
+      button.hidden = (state === 1 || state === 3) && !player.isMuted() && player.getVolume() > 0;
+    }
+    player = new window.YT.Player(frame, { events: {
+      onReady: start,
+      onAutoplayBlocked: function () {
+        if (current === frame) button.hidden = false;
+      },
+      onStateChange: function (event) {
+        if (current !== frame) return;
+        if (event.data === 0) {
+          seconds = 0;
+          player.seekTo(0, true);
+          start();
+        } else if (event.data === 1) check();
+      },
+      onError: function () {
+        if (current !== frame) return;
+        clearTimeout(timer);
+        button.hidden = true;
+      }
+    }});
+    button.onclick = start;
   }
-}
+
+  window.onYouTubeIframeAPIReady = attach;
+  window.setIdleVideo = function (show) {
+    if (show === !!frame) return;
+    if (!show) {
+      clearTimeout(timer);
+      frame = null;
+      if (player) {
+        try {
+          const time = player.getCurrentTime();
+          if (time > 0) seconds = Math.floor(time);
+        } catch (_) {}
+        try { player.destroy(); } catch (_) {}
+        player = null;
+      }
+      host.textContent = "";
+      return;
+    }
+    frame = document.createElement("iframe");
+    frame.title = "YouTube";
+    frame.style.cssText = "position:fixed;inset:0;width:100%;height:100%;border:0;background:black;z-index:10000";
+    frame.allow = "autoplay; encrypted-media";
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
+    frame.src = "https://www.youtube.com/embed/" + id +
+      "?autoplay=1&mute=0&playsinline=1&fs=0&loop=1&playlist=" + id +
+      "&enablejsapi=1&origin=" + encodeURIComponent(location.origin) + "&start=" + seconds;
+    button = document.createElement("button");
+    button.type = "button";
+    button.hidden = true;
+    button.textContent = "▶ Включить звук / Play with sound";
+    button.style.cssText = "position:fixed;top:12%;left:50%;transform:translateX(-50%);z-index:10001;background:#fff;color:#111;padding:14px 22px;font:bold 20px sans-serif;border:0;border-radius:12px;cursor:pointer";
+    host.appendChild(frame);
+    host.appendChild(button);
+    if (window.YT && window.YT.Player) attach();
+    else if (!sdk) {
+      sdk = document.createElement("script");
+      sdk.src = "https://www.youtube.com/iframe_api";
+      sdk.onerror = function () { sdk.remove(); sdk = null; };
+      document.head.appendChild(sdk);
+    }
+  };
+})();
 
 function fmt(sec){
   sec = Math.max(0, Math.floor(sec));
